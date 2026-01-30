@@ -86,6 +86,13 @@ class SpeciesNetDetector:
             checkpoint = torch.load(self.model_info.detector, weights_only=False)
             self.model = checkpoint["model"].float().to(self.device)
 
+        # Ampere stuff
+        import os
+        print(self.model)
+        torch.set_num_threads(int(os.environ["AIO_NUM_THREADS"]))
+        #torchscript_model = self.model.export(format="torchscript")
+        #torchscript_model = torch.jit.load(torchscript_model)
+
         # Set the model in inference mode.
         self.model.eval()
         for param in self.model.parameters():
@@ -98,6 +105,9 @@ class SpeciesNetDetector:
                 m, "recompute_scale_factor"
             ):
                 m.recompute_scale_factor = None
+        
+        # Ampere stuff
+        #self.model = torch.jit.freeze(torch.jit.trace(self.model, example_inputs))
 
         end_time = time.time()
         logging.info(
@@ -180,9 +190,19 @@ class SpeciesNetDetector:
         img_tensor = img_tensor.permute([2, 0, 1])  # HWC to CHW.
         batch_tensor = torch.unsqueeze(img_tensor, 0).float()  # CHW to NCHW.
         batch_tensor = batch_tensor.to(self.device)
-
+        
+        #self.model = torch.jit.freeze(torch.jit.script(self.model))
+        #self.model = torch.jit.freeze(torch.jit.trace(self.model, batch_tensor))
+        self.model = torch.compile(self.model, backend="aio", options={"modelname": self.model._get_name()})
         # Run inference.
-        results = self.model(batch_tensor, augment=False)[0]
+        import time
+        lats = []
+        for _ in range(100):
+            s = time.time()
+            results = self.model(batch_tensor, augment=False)[0]
+            lats.append(time.time() - s)
+        print(lats)
+        print(sum(lats[2:])/len(lats[2:]))
         if self.device == "mps":
             results = results.cpu()
         results = yolov5_non_max_suppression(
